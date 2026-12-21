@@ -88,7 +88,20 @@ have not been traced.
    c = reflect.Module(module).classes.keys
    ```
 
-4. `tests/glob_access.rs`:
+4. A module that amends another is not refused for leaving a required property
+   of it unset. Evaluating the base on its own is. Not estimated.
+
+   ```pkl
+   // base.pkl
+   name: String
+   other: Int = 1
+   // child.pkl
+   amends "base.pkl"
+   other = 2   // pkl: Tried to read property `name` but its value is undefined.
+               // pklr: { "other": 2 }
+   ```
+
+5. `tests/glob_access.rs`:
    `virtual_view_matches_pkl_for_read_globs_matching_directories` fails on a
    file system that ignores case (macOS), where `B.txt` and `b.txt` are one
    file.
