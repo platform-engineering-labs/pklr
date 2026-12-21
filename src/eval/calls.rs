@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// The key `obj` binds its method `method` under, when that is not the
+/// method's name: a class or type alias of `obj` has the name (see
+/// `parser::METHOD_KEY_PREFIX`).
+fn method_bound_apart(obj: &Value, method: &str) -> Option<String> {
+    if !crate::parser::METHOD_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let Value::Object(members, _) = obj else {
+        return None;
+    };
+    let key = crate::parser::method_key(method);
+    members.contains_key(key.as_str()).then_some(key)
+}
+
 impl Evaluator {
     /// `getClass()` called without a receiver: a method of the enclosing
     /// object, `this`.
@@ -106,6 +120,8 @@ impl Evaluator {
         // Handle method calls: obj.method(args)
         if let Expr::Field(obj_expr, method) = func_expr {
             let obj = self.eval_expr(obj_expr, scope, depth + 1)?;
+            let bound = method_bound_apart(&obj, method);
+            let method = bound.as_ref().unwrap_or(method);
             let mut evaled_args = Vec::new();
             for a in args {
                 evaled_args.push(self.eval_expr(a, scope, depth + 1)?);
@@ -167,7 +183,8 @@ impl Evaluator {
                 return stdlib::get_class(&obj);
             }
             return Err(Error::Eval(format!(
-                "unknown method '{method}' on {}",
+                "unknown method '{}' on {}",
+                crate::parser::method_name(method),
                 value_type_name(&obj)
             )));
         }
@@ -177,6 +194,8 @@ impl Evaluator {
             if is_null_value(&obj) {
                 return Ok(Value::Null);
             }
+            let bound = method_bound_apart(&obj, method);
+            let method = bound.as_ref().unwrap_or(method);
             if matches!(&obj, Value::Object(_, Some(source))
                 if is_class_method_miss(obj_expr, source, method))
             {
@@ -223,7 +242,8 @@ impl Evaluator {
                 return stdlib::get_class(&obj);
             }
             return Err(Error::Eval(format!(
-                "unknown method '{method}' on {}",
+                "unknown method '{}' on {}",
+                crate::parser::method_name(method),
                 value_type_name(&obj)
             )));
         }
@@ -324,6 +344,18 @@ impl Evaluator {
             }
         }
 
+        // A method an inherited module binds apart from a type of its name,
+        // which the parser of this module could not know of.
+        if let Expr::Ident(name) = func_expr
+            && crate::parser::METHOD_KEYS.load(std::sync::atomic::Ordering::Relaxed)
+            && !name.starts_with('\0')
+        {
+            let key = crate::parser::method_key(name);
+            if scope.get(&key).is_some() {
+                return self.eval_call(&Expr::Ident(key), args, scope, depth);
+            }
+        }
+
         // Evaluate the function expression
         let func_val = self.eval_expr(func_expr, scope, depth + 1)?;
 
@@ -375,7 +407,10 @@ impl Evaluator {
                 Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null
             )
         {
-            return Err(Error::Eval(format!("Cannot find method `{name}`.")));
+            return Err(Error::Eval(format!(
+                "Cannot find method `{}`.",
+                crate::parser::method_name(name)
+            )));
         }
         // Plain call with no args on an object — return the object
         if args.is_empty() {
@@ -1009,7 +1044,13 @@ impl Evaluator {
     ) -> Result<Value> {
         if let Expr::Field(obj_expr, method) = func_expr
             && matches!(obj_expr.as_ref(), Expr::Ident(name) if name == "super")
-            && let Some(result) = self.eval_super_call(method, args, scope, depth)?
+            && let Some(result) = {
+                let bound = scope
+                    .get("super")
+                    .and_then(|parent| method_bound_apart(parent, method));
+                let method = bound.as_ref().unwrap_or(method);
+                self.eval_super_call(method, args, scope, depth)?
+            }
         {
             return Ok(*result);
         }
@@ -1059,7 +1100,8 @@ impl Evaluator {
                             return Ok(None);
                         };
                         return Err(Error::Eval(format!(
-                            "Cannot find method `{method}` in module `{module}`."
+                            "Cannot find method `{}` in module `{module}`.",
+                            crate::parser::method_name(method)
                         )));
                     }
                 }

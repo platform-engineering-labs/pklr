@@ -30,6 +30,32 @@ struct ModuleMembers<'b> {
 /// What a union property without a selected default fails with.
 const NO_SELECTED_DEFAULT: &str = "has no selected default";
 
+/// `requested` with the key of each method that `module` binds apart from a
+/// type of the same name (see `parser::METHOD_KEY_PREFIX`): what reads the
+/// name of such a method wants the method as well as the type.
+fn with_method_keys(mut requested: HashSet<Name>, module: &Module) -> HashSet<Name> {
+    // A module that amends or extends another may inherit such a method, from
+    // a module that is yet to be parsed.
+    let inherits = module.amends.is_some() || module.extends.is_some();
+    if !inherits && !crate::parser::METHOD_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
+        return requested;
+    }
+    let keys: Vec<Name> = requested
+        .iter()
+        .filter(|name| !name.starts_with(crate::parser::METHOD_KEY_PREFIX))
+        .map(|name| crate::parser::method_key(name))
+        .filter(|key| {
+            inherits
+                || module.body.iter().any(
+                    |entry| matches!(entry, Entry::Property(prop) if &*prop.name == key.as_str()),
+                )
+        })
+        .map(nm)
+        .collect();
+    requested.extend(keys);
+    requested
+}
+
 impl Evaluator {
     /// The `module` binding's value, which has no source of its own, carrying
     /// the module's class so `module.getClass()` can name it. A scope that
@@ -679,6 +705,7 @@ impl Evaluator {
                 self.max_depth
             )));
         }
+        let requested_fields = requested_fields.map(|fields| with_method_keys(fields, module));
         self.open_bodies.push(Arc::clone(&module.body));
         let result = self.eval_open_module(module, path, depth, inherited_scope, requested_fields);
         self.open_bodies.pop();

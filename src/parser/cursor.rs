@@ -5,6 +5,10 @@ use super::*;
 impl<'a> Parser<'a> {
     pub(super) fn new(tokens: &'a [Token], source: &'a str, name: &'a str) -> Self {
         let first = tokens.first();
+        let methods_named_as_types = methods_named_as_types(tokens);
+        if !methods_named_as_types.is_empty() {
+            METHOD_KEYS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut p = Self {
             tokens,
             source,
@@ -27,9 +31,20 @@ impl<'a> Parser<'a> {
             in_alias_definition: None,
             alias_definition_uses: std::collections::HashMap::new(),
             depth: 0,
+            methods_named_as_types,
         };
         p.skip_semicolons();
         p
+    }
+
+    /// The name the method `name` is bound under: its own, unless a class or
+    /// type alias of the module has it.
+    pub(super) fn method_binding(&self, name: String) -> String {
+        if self.methods_named_as_types.contains(&name) {
+            method_key(&name)
+        } else {
+            name
+        }
     }
 
     pub(super) fn skip_semicolons(&mut self) {

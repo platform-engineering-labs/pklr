@@ -108,6 +108,11 @@ impl<'a> Parser<'a> {
         if args.is_empty() && matches!(&callee, Expr::Ident(name) if name == "getClass") {
             BARE_GET_CLASS.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        // A call names a method, whatever type has the same name.
+        let callee = match callee {
+            Expr::Ident(name) => Expr::Ident(self.method_binding(name)),
+            callee => callee,
+        };
         Ok(Expr::Call(Box::new(callee), args))
     }
 

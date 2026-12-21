@@ -352,6 +352,7 @@ fn violation(message: impl Into<String>) -> Option<ConstViolation> {
 
 fn property_message(name: &str, method: bool) -> String {
     if method {
+        let name = super::method_name(name);
         format!("Cannot call method `{name}` from here because it is not `const`.")
     } else {
         format!("Cannot reference property `{name}` from here because it is not `const`.")

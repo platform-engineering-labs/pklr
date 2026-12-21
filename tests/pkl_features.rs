@@ -71,6 +71,8 @@ mod get_class;
 mod imports;
 #[path = "pkl_features/listing_default.rs"]
 mod listing_default;
+#[path = "pkl_features/method_type_names.rs"]
+mod method_type_names;
 #[path = "pkl_features/null_safe.rs"]
 mod null_safe;
 #[path = "pkl_features/numbers.rs"]
