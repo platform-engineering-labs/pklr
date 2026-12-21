@@ -191,3 +191,85 @@ fn a_module_inherits_both_from_the_module_it_amends() {
     .unwrap();
     assert_eq!(pklr::eval_to_json(&main).unwrap(), json!({"a": 3, "b": 1}));
 }
+
+// ============================================================
+// pkl:semver
+// ============================================================
+
+#[test]
+fn semver_parses_compares_and_prints_versions() {
+    let result = eval(
+        r#"
+import "pkl:semver"
+v: semver.Version = semver.Version("1.2.3-rc.1+build.5")
+s = v.toString()
+text = "\(semver.Version("1.2.3"))"
+lt = semver.Version("1.2.3").isLessThan(semver.Version("1.10.0"))
+ok = semver.isValid("1.2.3")
+bad = semver.isValid("1.2")
+p = semver.parseOrNull("x")
+cmp = semver.comparator.apply(semver.Version("2.0.0"), semver.Version("1.0.0"))
+norm = semver.Version("1.2.3-rc.1").isNormal()
+major = v.major
+pre = v.preRelease
+l: Listing<semver.Version> = new { semver.Version("0.1.0") }
+class Pkg { version: semver.Version }
+pk = new Pkg { version = semver.Version("3.4.5") }
+eq = semver.Version("1.0.0") == semver.Version("1.0.0")
+isv = v is semver.Version
+"#,
+    );
+    assert_eq!(
+        result,
+        json!({
+            "v": {"major": 1, "minor": 2, "patch": 3, "preRelease": "rc.1", "build": "build.5"},
+            "s": "1.2.3-rc.1+build.5",
+            "text": "1.2.3",
+            "lt": true,
+            "ok": true,
+            "bad": false,
+            "p": null,
+            "cmp": false,
+            "norm": false,
+            "major": 1,
+            "pre": "rc.1",
+            "l": [{"major": 0, "minor": 1, "patch": 0, "preRelease": null, "build": null}],
+            "pk": {"version": {"major": 3, "minor": 4, "patch": 5, "preRelease": null, "build": null}},
+            "eq": true,
+            "isv": true,
+        })
+    );
+}
+
+#[test]
+fn semver_rejects_what_is_not_a_version() {
+    let error = eval_fails("import \"pkl:semver\"\nx = semver.Version(\"nope\")\n");
+    assert!(
+        error.ends_with("`nope` is not a valid semantic version number."),
+        "{error}"
+    );
+    let error = eval_fails("import \"pkl:semver\"\nx: semver.Version = \"1.2.3\"\n");
+    assert!(error.contains("but got type `String`"), "{error}");
+}
+
+#[test]
+fn a_converter_is_keyed_by_the_semver_class() {
+    let result = eval_with_converters(
+        r#"
+import "pkl:semver"
+class Pkg { name: String; version: semver.Version }
+pkgs: Listing<Pkg> = new { new { name = "a"; version = semver.Version("3.4.5-beta") } }
+output {
+  renderer = new JsonRenderer {
+    converters {
+      [semver.Version] = (v) -> v.toString()
+    }
+  }
+}
+"#,
+    );
+    assert_eq!(
+        result["pkgs"],
+        json!([{"name": "a", "version": "3.4.5-beta"}])
+    );
+}

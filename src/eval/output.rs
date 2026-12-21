@@ -261,6 +261,9 @@ class Reference {}
 "#;
 
 /// `pkl:json`, as Pkl source.
+/// Pkl's own `pkl:semver`, which is written in Pkl.
+const SEMVER_MODULE: &str = include_str!("stdlib/semver.pkl");
+
 const JSON_MODULE: &str = r#"
 class Property extends ConvertProperty {
   name: String
@@ -380,6 +383,7 @@ impl Evaluator {
             "yaml" => ("pkl:yaml", YAML_MODULE),
             "shell" => ("pkl:shell", SHELL_MODULE),
             "platform" => ("pkl:platform", PLATFORM_MODULE),
+            "semver" => ("pkl:semver", SEMVER_MODULE),
             _ => return Ok(super::stdlib_module(name)),
         };
         if let Some(module) = self.builtin_classes.get(key) {
