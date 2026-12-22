@@ -1077,17 +1077,20 @@ impl Evaluator {
             .map(|base| base.undefined.clone())
             .unwrap_or_default();
         for (name, message) in inherited_undefined {
-            if out.contains_key(&*name)
-                || poisoned_members.contains_key(&name)
-                || scope.get(&name).is_some()
-            {
+            if out.contains_key(&*name) || poisoned_members.contains_key(&name) {
                 continue;
             }
+            // A `local` of the name is another member: it gives the property
+            // nothing, and is what this module reads by the name.
+            let shadowed = body.iter().any(|entry| {
+                matches!(entry, Entry::Property(prop)
+                    if prop.name == name && has_modifier(&prop.modifiers, Modifier::Local))
+            }) || scope.get(&name).is_some();
             self.rendered_member_failed = true;
             self.failed_seen = true;
             // What the base computes from the property reads it too. A
             // module that amends this one may yet give the property a value.
-            if depth == 0 {
+            if depth == 0 && !shadowed {
                 scope.poison(name.clone(), message.clone());
             }
             poisoned_members.insert(
@@ -2292,10 +2295,12 @@ impl Evaluator {
                 .map(|base| base.undefined.clone())
                 .unwrap_or_default();
             for (name, message) in inherited {
-                let given = body
+                // A property of the name gives it a value, and a `local` of
+                // the name is what this body reads by it.
+                let declared = body
                     .iter()
                     .any(|entry| matches!(entry, Entry::Property(prop) if prop.name == name));
-                if !given && scope.get(&name).is_none() {
+                if !declared && scope.get(&name).is_none() {
                     scope.poison(name, message);
                 }
             }

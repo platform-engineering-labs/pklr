@@ -389,9 +389,21 @@ impl Evaluator {
             let mut call_scope = Scope::for_call(&captured);
             // If we're inside a method call context (scope has `this` as an Object),
             // layer the instance's properties so local functions see overridden values
-            if let Some(this @ Value::Object(this_map, _)) = scope.get("this") {
+            if let Some(this @ Value::Object(this_map, source)) = scope.get("this") {
                 for (k, v) in this_map.iter() {
                     call_scope.set(k, v.clone());
+                }
+                // A hidden member is in the definition scope, not the member
+                // map: a `local` method reads the receiver's, not the one
+                // the class computed for its defaults.
+                if let Some(source) = source {
+                    for name in &source.evaluated_properties {
+                        if !this_map.contains_key(&**name)
+                            && let Some(value) = source.scope().get(&**name)
+                        {
+                            call_scope.set(name, value.clone());
+                        }
+                    }
                 }
                 rebind_module_this(&mut call_scope, this, &captured);
             }
@@ -469,6 +481,15 @@ impl Evaluator {
             ),
             None => {
                 let class = match obj {
+                    // `super` is the parent class, whose instance `this` is.
+                    Value::Object(_, Some(source))
+                        if source.kind == ObjectKind::Class
+                            && matches!(obj_expr, Expr::Ident(name) if name == "super")
+                            && source.type_name.is_some() =>
+                    {
+                        let name = source.type_name.as_deref().unwrap_or_default();
+                        super::classes::qualified_class_name(source.type_identity.as_deref(), name)
+                    }
                     Value::Object(_, Some(source)) if source.kind != ObjectKind::Mapping => {
                         object_class_name(Some(source), Some(&self.module_names))
                     }
@@ -1104,13 +1125,10 @@ impl Evaluator {
     ) -> Result<Value> {
         if let Expr::Field(obj_expr, method) = func_expr
             && matches!(obj_expr.as_ref(), Expr::Ident(name) if name == "super")
-            && let Some(result) = {
-                let bound = scope
-                    .get("super")
-                    .and_then(|parent| method_bound_apart(parent, method));
-                let method = bound.as_ref().unwrap_or(method);
-                self.eval_super_call(method, args, scope, depth)?
-            }
+            // Only a method is called: a property of the parent that holds a
+            // function is applied with `apply`.
+            && let Some(result) =
+                self.eval_super_call(&method_key_of(method), args, scope, depth)?
         {
             return Ok(*result);
         }

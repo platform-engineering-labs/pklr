@@ -18,6 +18,12 @@ up first; reflection, error messages and the parser's checks show the name as
 written. The functions of a built-in module (`test.catch`) are bound the same
 way. The branch also adds `pkl:semver`, which needed this.
 
+Only a module parsed for the evaluator names its methods by the key
+(`parser::parse_named_declarations`). `parser::parse` and `parse_named`, which
+are public, name a method as it is written. `ObjectSource::entries`, which is
+public too, gives the evaluator's own entries, and a method in them has the
+key.
+
 **A call names a method and nothing else.** What follows was accepted before
 and is refused now, as `pkl` refuses it, with Pkl's message:
 
@@ -29,13 +35,16 @@ and is refused now, as `pkl` refuses it, with Pkl's message:
 - a call of a property that holds something else (`obj.name()`, `o()`), which
   returned the value: `Cannot find method`.
 
+`super.f(...)` is held to the same rule: it calls a method of the parent, and
+`super.f.apply(...)` applies a property that holds a function.
+
 A call of a method that does not exist says `Cannot find method` with the
 class or module, where it said `unknown method` or `cannot call
 non-function`. A bare call still reaches a method of `this` when no method of
 that name is in scope (`[[toList().first < 3]]`). `toMap()` no longer holds
 methods.
 
-**Four bugs that were on upstream `main` (641e388) are fixed:**
+**Five bugs that were on upstream `main` (641e388) are fixed:**
 
 1. A module function and a class that use each other. A function is captured
    with the bindings that exist when it is evaluated, and a class declared
@@ -55,7 +64,13 @@ methods.
 4. A module that amends or extends another was not refused for leaving a
    required property of it unset. The properties a module leaves undefined are
    kept with its saved scope (`ModuleScopeSnapshot::undefined`) and inherited
-   by the module that amends or extends it.
+   by the module that amends or extends it. A `local` of the same name gives
+   the property nothing.
+5. A `local` method read the hidden members the class computed for its
+   defaults, not those of the object it was called on, so
+   `semver.Version("1.0.0-beta.11").isLessThan(...)` compared the wrong
+   identifiers. A call now layers the receiver's hidden members with its
+   others (`eval_call`).
 
 Checked against `pkl` 0.31.0:
 
@@ -63,7 +78,7 @@ Checked against `pkl` 0.31.0:
   ones pass. Against upstream `main` (641e388) nothing is broken and
   `basic/boolean.pkl` is fixed.
 - `cargo test`: everything passes but the glob test listed below.
-- About 150 files written for this work, which the tests in
+- About 200 files written for this work, which the tests in
   `tests/pkl_features/method_namespace.rs` and `module_scope.rs` are taken
   from.
 

@@ -220,3 +220,61 @@ fn what_a_base_computes_from_an_undefined_property_is_undefined() {
     );
     assert_eq!(result.unwrap(), json!({"other": 2}));
 }
+
+#[test]
+fn a_local_of_the_name_does_not_give_an_undefined_property_a_value() {
+    for (name, base, child) in [
+        (
+            "pklr_undefined_local_amends",
+            "name: String\nother = 1\n",
+            "amends \"base.pkl\"\nlocal name = \"local\"\n",
+        ),
+        (
+            "pklr_undefined_local_extends",
+            "open module base\nname: String\nother = 1\n",
+            "extends \"base.pkl\"\nlocal name = \"local\"\n",
+        ),
+        (
+            "pklr_undefined_local_read",
+            "name: String\nother = 1\n",
+            "amends \"base.pkl\"\nlocal name = \"local\"\nother = name.length\n",
+        ),
+        (
+            "pklr_undefined_local_derived",
+            "name: String\nother = 1\nuses = name\n",
+            "amends \"base.pkl\"\nlocal name = \"local\"\n",
+        ),
+        (
+            "pklr_undefined_local_method",
+            "name: String\nother = 1\n",
+            "amends \"base.pkl\"\nlocal function name() = \"m\"\n",
+        ),
+    ] {
+        let result = eval_files(name, &[("base.pkl", base), ("child.pkl", child)]);
+        assert!(result.unwrap_err().contains(UNDEFINED), "{name}");
+    }
+    // A module that amends further may still give it one, and an importer
+    // that does not read it is not stopped.
+    let files = [
+        ("base.pkl", "name: String\nother = 1\n"),
+        ("child.pkl", "amends \"base.pkl\"\nlocal name = \"local\"\n"),
+    ];
+    let given = eval_files(
+        "pklr_undefined_local_given",
+        &[
+            files[0],
+            files[1],
+            ("given.pkl", "amends \"child.pkl\"\nname = \"given\"\n"),
+        ],
+    );
+    assert_eq!(given.unwrap(), json!({"name": "given", "other": 1}));
+    let unread = eval_files(
+        "pklr_undefined_local_unread",
+        &[
+            files[0],
+            files[1],
+            ("main.pkl", "import \"child.pkl\"\nx = child.other\n"),
+        ],
+    );
+    assert_eq!(unread.unwrap(), json!({"x": 1}));
+}

@@ -205,6 +205,7 @@ impl<'a> Parser<'a> {
                         }
                         StringPart::Tokens(tokens) => {
                             let mut nested = Parser::new(&tokens, self.source, self.name);
+                            nested.key_methods = self.key_methods;
                             let expr = nested.parse_expr()?;
                             if !nested.at_eof() {
                                 let text = nested.token_text(nested.peek_tok());

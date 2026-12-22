@@ -528,3 +528,173 @@ r = new A {}.g().length
     let error = eval_fails("class A { function g() = nope() }\nr = new A {}.g()\n");
     assert!(error.contains("Cannot find method `nope`."), "{error}");
 }
+
+#[test]
+fn semver_orders_prereleases_in_both_directions() {
+    // The comparison reads a hidden member of each version from a `local`
+    // method.
+    let result = eval(
+        r#"
+import "pkl:semver"
+local a = semver.Version("1.0.0-beta.11")
+local b = semver.Version("1.0.0-beta.2")
+x = a.isLessThan(b)
+y = b.isLessThan(a)
+z = semver.comparator.apply(a, b)
+w = semver.comparator.apply(b, a)
+local versions = List(
+  "1.0.0", "1.0.0-rc.1", "1.0.0-beta.11", "1.0.0-beta.2", "1.0.0-beta",
+  "1.0.0-alpha.beta", "1.0.0-alpha.1", "1.0.0-alpha", "2.0.0"
+).map((it) -> semver.Version(it))
+sorted = versions.sortWith(semver.comparator).map((it) -> it.toString())
+"#,
+    );
+    assert_eq!(
+        result,
+        json!({
+            "x": false,
+            "y": true,
+            "z": false,
+            "w": true,
+            "sorted": [
+                "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta",
+                "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "2.0.0"
+            ],
+        })
+    );
+}
+
+#[test]
+fn a_local_method_reads_the_hidden_members_of_its_receiver() {
+    let result = eval(
+        r#"
+class V {
+  pre: Int = 0
+  hidden ids = pre + 1
+  function show(other: V) = helper(other)
+  local function helper(other: V) = "\(ids) \(other.ids) \(pre) \(other.pre)"
+}
+local a = new V { pre = 11 }
+local b = new V { pre = 2 }
+x = a.show(b)
+y = b.show(a)
+"#,
+    );
+    assert_eq!(result, json!({"x": "12 3 11 2", "y": "3 12 2 11"}));
+}
+
+#[test]
+fn a_narrowed_import_keeps_a_method_called_through_this_or_module() {
+    let temp = TestTempDir::new("pklr_method_namespace_narrowed_import");
+    std::fs::write(
+        temp.path().join("lib.pkl"),
+        r#"
+const function f() = 42
+function g() = this.f() + 1
+class C { function h() = module.f() }
+viaThis = this.f()
+viaModule = module.f()
+nullSafeThis = this?.f()
+nullSafeModule = module?.f()
+viaMethod = module.g()
+viaClass = new C {}.h()
+"#,
+    )
+    .unwrap();
+    // Each property is read by an importer that reads nothing else.
+    for (member, expected) in [
+        ("viaThis", 42),
+        ("viaModule", 42),
+        ("nullSafeThis", 42),
+        ("nullSafeModule", 42),
+        ("viaMethod", 43),
+        ("viaClass", 42),
+    ] {
+        let path = temp.path().join("main.pkl");
+        std::fs::write(&path, format!("import \"lib.pkl\"\nx = lib.{member}\n")).unwrap();
+        assert_eq!(
+            pklr::eval_to_json(&path).unwrap(),
+            json!({"x": expected}),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn super_calls_a_method_and_not_a_property_that_holds_a_function() {
+    let error = eval_fails(
+        "open class A { f = (n) -> n + 1 }\nclass B extends A { function g() = super.f(2) }\nx = new B {}.g()\n",
+    );
+    assert!(
+        error.contains("Cannot find method `f` in class `test#A`."),
+        "{error}"
+    );
+    let result = eval(
+        r#"
+open class A { f = (n) -> n + 1; function m(n) = n + 1 }
+open class B extends A {}
+class C extends B {
+  function m(n) = super.m(n) * 2
+  function viaApply() = super.f.apply(2)
+}
+x = new C {}.m(2)
+y = new C {}.viaApply()
+"#,
+    );
+    assert_eq!(result, json!({"x": 6, "y": 3}));
+}
+
+#[test]
+fn a_module_super_calls_a_method_and_not_a_property() {
+    let temp = TestTempDir::new("pklr_method_namespace_module_super");
+    std::fs::write(
+        temp.path().join("base.pkl"),
+        "open module base\nhidden f = (n) -> n + 1\nfunction m(n) = n + 1\n",
+    )
+    .unwrap();
+    let path = temp.path().join("main.pkl");
+    std::fs::write(&path, "extends \"base.pkl\"\nx = super.f(2)\n").unwrap();
+    let error = pklr::eval_to_json(&path).unwrap_err().to_string();
+    assert!(
+        error.contains("Cannot find method `f` in module `base`."),
+        "{error}"
+    );
+    std::fs::write(
+        &path,
+        "extends \"base.pkl\"\nfunction m(n) = super.m(n) * 2\nx = m(2)\ny = super.f.apply(2)\n",
+    )
+    .unwrap();
+    assert_eq!(pklr::eval_to_json(&path).unwrap(), json!({"x": 6, "y": 3}));
+}
+
+#[test]
+fn the_parser_names_a_method_as_it_is_written() {
+    use pklr::parser::Entry;
+    let source =
+        "function f() = 1\nclass C { function g() = 2 }\nx = new { local function h() = 3 }\n";
+    let tokens = pklr::lexer::lex(source).unwrap();
+    for module in [
+        pklr::parser::parse(&tokens).unwrap(),
+        pklr::parser::parse_named(&tokens, source, "main.pkl").unwrap(),
+    ] {
+        let mut methods = Vec::new();
+        fn collect(entries: &[Entry], methods: &mut Vec<String>) {
+            for entry in entries {
+                match entry {
+                    Entry::Property(property) => {
+                        if property.is_method {
+                            methods.push(property.name.to_string());
+                        }
+                        if let Some(pklr::parser::Expr::New(_, body, _)) = &property.value {
+                            collect(body, methods);
+                        }
+                    }
+                    Entry::ClassDef(_, _, _, body) => collect(body, methods),
+                    _ => {}
+                }
+            }
+        }
+        collect(&module.body, &mut methods);
+        assert_eq!(methods, ["f", "g", "h"]);
+    }
+}

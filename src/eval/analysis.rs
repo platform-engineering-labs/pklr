@@ -22,6 +22,17 @@ fn called_method_key(callee: &Expr) -> Option<Name> {
     }
 }
 
+/// The receiver of a call of `callee` and the key of the method it may be
+/// of, when a method is called on a receiver (`module.f()`, `this?.f()`).
+fn called_member_key(callee: &Expr) -> Option<(&Expr, Name)> {
+    match callee {
+        Expr::Field(base, name) | Expr::NullSafeField(base, name) => {
+            Some((base, method_key_of(name)))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn analysis_entries_for_requested_fields(
     entries: &[Entry],
     requested_fields: Option<&HashSet<Name>>,
@@ -1124,6 +1135,13 @@ fn collect_sibling_field_refs_expr_in(
         }
         Expr::Call(callee, args) => {
             refs.extend(called_method_key(callee));
+            // `module.f()` calls the sibling method `f`.
+            if let Some((base, key)) = called_member_key(callee)
+                && is_module_sibling_ref(base, include_this)
+                && !(shadowed && is_module_name(base))
+            {
+                refs.insert(key);
+            }
             collect_sibling_field_refs_expr_in(callee, refs, include_this, shadowed);
             for arg in args {
                 collect_sibling_field_refs_expr_in(arg, refs, include_this, shadowed);
@@ -2058,6 +2076,7 @@ fn collect_field_names_expr(expr: &Expr, out: &mut HashSet<Name>) {
                 insert_name!(out, DYNAMIC_SIBLING_REF);
             }
             out.extend(called_method_key(callee));
+            out.extend(called_member_key(callee).map(|(_, key)| key));
             collect_field_names_expr(callee, out);
             for arg in args {
                 collect_field_names_expr(arg, out);
