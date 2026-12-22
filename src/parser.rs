@@ -82,16 +82,15 @@ fn nesting_limit() -> usize {
     }
 }
 
-/// The prefix of the name a method is bound under when a class or type alias
-/// of its module has the same name. Pkl keeps methods and types in separate
-/// namespaces (`pkl:semver` declares both `function Version(...)` and
-/// `class Version`), while the evaluator binds both by name: the type keeps the
-/// name and the method takes this key. The NUL keeps it apart from any Pkl
-/// identifier.
+/// The prefix of the name a method is bound under. Pkl keeps methods apart
+/// from properties and types: a module may declare `function Version(...)`
+/// beside `class Version`, as `pkl:semver` does, or `function size()` beside
+/// `size`. The evaluator keeps one map of names for each scope and each
+/// object, so a method is bound in it under its name with this prefix, which
+/// no Pkl identifier can have.
 pub(crate) const METHOD_KEY_PREFIX: &str = "\0method:";
 
-/// The name the method `name` is bound under when it shares its name with a
-/// type (see [`METHOD_KEY_PREFIX`]).
+/// The name the method `name` is bound under (see [`METHOD_KEY_PREFIX`]).
 pub(crate) fn method_key(name: &str) -> String {
     format!("{METHOD_KEY_PREFIX}{name}")
 }
@@ -99,32 +98,6 @@ pub(crate) fn method_key(name: &str) -> String {
 /// The name of a method as written, given the name it is bound under.
 pub(crate) fn method_name(key: &str) -> &str {
     key.strip_prefix(METHOD_KEY_PREFIX).unwrap_or(key)
-}
-
-/// Set once a module is parsed that binds a method under a [`method_key`], so
-/// that a call looks for one only when some module has one.
-pub(crate) static METHOD_KEYS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// The names that `tokens` declare both as a method and as a class or type
-/// alias.
-fn methods_named_as_types(tokens: &[Token]) -> std::collections::HashSet<String> {
-    let mut methods = std::collections::HashSet::new();
-    let mut types = std::collections::HashSet::new();
-    for pair in tokens.windows(2) {
-        let TokenKind::Ident(name) = &pair[1].kind else {
-            continue;
-        };
-        match pair[0].kind {
-            TokenKind::KwFunction => methods.insert(name.as_str()),
-            TokenKind::KwClass | TokenKind::KwTypeAlias => types.insert(name.as_str()),
-            _ => continue,
-        };
-    }
-    methods
-        .intersection(&types)
-        .map(|name| name.to_string())
-        .collect()
 }
 
 /// Whether any module parsed so far calls `getClass()` on its enclosing object
@@ -251,7 +224,6 @@ struct Parser<'a> {
     depth: usize,
     /// The methods of this module that share their name with a class or type
     /// alias of it, which are bound under a [`method_key`].
-    methods_named_as_types: std::collections::HashSet<String>,
     /// The classes and type aliases declared so far, for `pkl:reflect`.
     declarations: Vec<Declaration>,
     /// How many class or object bodies enclose what is being parsed.

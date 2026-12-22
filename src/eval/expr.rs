@@ -1766,6 +1766,7 @@ fn class_simple_name(value: &Value) -> Option<Value> {
 /// binds to a marker string, rather than a user binding of that name.
 pub(super) fn int_seq_is_builtin(scope: &Scope) -> bool {
     matches!(scope.get("IntSeq"), Some(Value::String(name)) if &**name == "IntSeq")
+        && scope.get(&method_key_of("IntSeq")).is_none()
 }
 
 /// Largest number of elements an `IntSeq` may produce. IntSeq is

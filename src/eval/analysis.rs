@@ -12,6 +12,16 @@ macro_rules! insert_name {
     }};
 }
 
+/// The key of the method that a call of `callee` may be of, when it is called
+/// by its name alone (see `parser::METHOD_KEY_PREFIX`). What reads the name
+/// may read the method.
+fn called_method_key(callee: &Expr) -> Option<Name> {
+    match callee {
+        Expr::Ident(name) if !name.starts_with('\0') => Some(method_key_of(name)),
+        _ => None,
+    }
+}
+
 pub(super) fn analysis_entries_for_requested_fields(
     entries: &[Entry],
     requested_fields: Option<&HashSet<Name>>,
@@ -1113,6 +1123,7 @@ fn collect_sibling_field_refs_expr_in(
             collect_sibling_field_refs_entries_in(entries, refs, shadowed);
         }
         Expr::Call(callee, args) => {
+            refs.extend(called_method_key(callee));
             collect_sibling_field_refs_expr_in(callee, refs, include_this, shadowed);
             for arg in args {
                 collect_sibling_field_refs_expr_in(arg, refs, include_this, shadowed);
@@ -2046,6 +2057,7 @@ fn collect_field_names_expr(expr: &Expr, out: &mut HashSet<Name>) {
             if args.iter().any(may_be_object) {
                 insert_name!(out, DYNAMIC_SIBLING_REF);
             }
+            out.extend(called_method_key(callee));
             collect_field_names_expr(callee, out);
             for arg in args {
                 collect_field_names_expr(arg, out);
@@ -2636,6 +2648,7 @@ fn collect_expr_refs_in(
             collect_expr_refs_in(index, refs, shadows, aliases, definitions);
         }
         Expr::Call(callee, args) => {
+            refs.values.extend(called_method_key(callee));
             collect_expr_refs_in(callee, refs, shadows, aliases, definitions);
             for arg in args {
                 collect_expr_refs_in(arg, refs, shadows, aliases, definitions);
@@ -2859,6 +2872,7 @@ pub(super) fn collect_unshadowed_names(expr: &Expr, names: &mut HashSet<Name>) {
             collect_unshadowed_names(index, names);
         }
         Expr::Call(callee, args) => {
+            names.extend(called_method_key(callee));
             collect_unshadowed_names(callee, names);
             for arg in args {
                 collect_unshadowed_names(arg, names);
@@ -3117,7 +3131,9 @@ pub(super) fn expr_mentions<N: Needle + ?Sized>(expr: &Expr, name: &N) -> bool {
             expr_mentions(base, name) || expr_mentions(index, name)
         }
         Expr::Call(callee, args) => {
-            expr_mentions(callee, name) || args.iter().any(|arg| expr_mentions(arg, name))
+            called_method_key(callee).is_some_and(|key| name.is(&key))
+                || expr_mentions(callee, name)
+                || args.iter().any(|arg| expr_mentions(arg, name))
         }
         Expr::If(cond, then_expr, else_expr) => {
             expr_mentions(cond, name)

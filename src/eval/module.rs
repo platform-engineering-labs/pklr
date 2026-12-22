@@ -30,27 +30,24 @@ struct ModuleMembers<'b> {
 /// What a union property without a selected default fails with.
 const NO_SELECTED_DEFAULT: &str = "has no selected default";
 
-/// `requested` with the key of each method that `module` binds apart from a
-/// type of the same name (see `parser::METHOD_KEY_PREFIX`): what reads the
-/// name of such a method wants the method as well as the type.
+/// `requested` with the key of each method of that name that `module` may
+/// have (see `parser::METHOD_KEY_PREFIX`): what names a member of a module
+/// may be calling a method of it.
 fn with_method_keys(mut requested: HashSet<Name>, module: &Module) -> HashSet<Name> {
-    // A module that amends or extends another may inherit such a method, from
-    // a module that is yet to be parsed.
+    // A module that amends or extends another may inherit the method, from a
+    // module that is yet to be parsed.
     let inherits = module.amends.is_some() || module.extends.is_some();
-    if !inherits && !crate::parser::METHOD_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
-        return requested;
-    }
     let keys: Vec<Name> = requested
         .iter()
-        .filter(|name| !name.starts_with(crate::parser::METHOD_KEY_PREFIX))
-        .map(|name| crate::parser::method_key(name))
+        .filter(|name| !name.starts_with('\0'))
+        .map(|name| method_key_of(name))
         .filter(|key| {
             inherits
-                || module.body.iter().any(
-                    |entry| matches!(entry, Entry::Property(prop) if &*prop.name == key.as_str()),
-                )
+                || module
+                    .body
+                    .iter()
+                    .any(|entry| matches!(entry, Entry::Property(prop) if prop.name == *key))
         })
-        .map(nm)
         .collect();
     requested.extend(keys);
     requested
@@ -1072,6 +1069,36 @@ impl Evaluator {
             }
         }
 
+        // A property the base declares and gives no value is as undefined
+        // here, unless this module gives it one.
+        let inherited_undefined = self
+            .parent_module_key(module, path)
+            .and_then(|parent| self.module_scopes.get(&parent))
+            .map(|base| base.undefined.clone())
+            .unwrap_or_default();
+        for (name, message) in inherited_undefined {
+            if out.contains_key(&*name)
+                || poisoned_members.contains_key(&name)
+                || scope.get(&name).is_some()
+            {
+                continue;
+            }
+            self.rendered_member_failed = true;
+            self.failed_seen = true;
+            // What the base computes from the property reads it too. A
+            // module that amends this one may yet give the property a value.
+            if depth == 0 {
+                scope.poison(name.clone(), message.clone());
+            }
+            poisoned_members.insert(
+                name,
+                PoisonedMember {
+                    message,
+                    rendered: true,
+                },
+            );
+        }
+
         // Pkl properties are late-bound. Re-evaluate inherited expressions after
         // child overrides have populated the scope (for example `uses` derived
         // from an action module's overridden `action` and `version`).
@@ -1415,6 +1442,11 @@ impl Evaluator {
                 parent: inherited_annotations,
             }))
         };
+        let undefined: Vec<(Arc<str>, String)> = poisoned_members
+            .iter()
+            .filter(|(_, member)| member.message.ends_with(super::amend::UNDEFINED_SUFFIX))
+            .map(|(name, member)| (name.clone(), member.message.clone()))
+            .collect();
         let source = if deprecated.is_empty()
             && poisoned_members.is_empty()
             && !is_abstract
@@ -1576,6 +1608,7 @@ impl Evaluator {
                 module_identities: scope.flatten_module_identities(),
                 late_properties: effective_late_properties.into_values().collect(),
                 annotations: module_annotations.clone(),
+                undefined,
             },
         );
         // An imported module whose failed property this output renders fails
@@ -2234,6 +2267,39 @@ impl Evaluator {
                 (Arc::clone(body), Arc::from(message.as_str())),
             );
         }
+        // A property that is declared and given no value is undefined, and
+        // reading it says so. A module that amends this one may give it one.
+        if depth == 0 {
+            for entry in body.iter() {
+                if let Entry::Property(prop) = entry
+                    && !has_modifier(&prop.modifiers, Modifier::Local)
+                    && !has_modifier(&prop.modifiers, Modifier::Abstract)
+                    && prop.value.is_none()
+                    && prop.body.is_none()
+                    && scope.get(&prop.name).is_none()
+                    && prop
+                        .type_ann
+                        .as_ref()
+                        .is_some_and(|ty| type_lacks_default(ty, scope))
+                {
+                    scope.poison(prop.name.clone(), undefined_property_message(&prop.name));
+                }
+            }
+            // And one the base left so, which this module's body may give.
+            let inherited = self
+                .parent_module_key(module, path)
+                .and_then(|parent| self.module_scopes.get(&parent))
+                .map(|base| base.undefined.clone())
+                .unwrap_or_default();
+            for (name, message) in inherited {
+                let given = body
+                    .iter()
+                    .any(|entry| matches!(entry, Entry::Property(prop) if prop.name == name));
+                if !given && scope.get(&name).is_none() {
+                    scope.poison(name, message);
+                }
+            }
+        }
         let mut todo = plan.order.clone();
         // A member can fail because it read another before that one could be
         // evaluated: through a dynamic `module[key]`, which the order can't
@@ -2299,6 +2365,9 @@ impl Evaluator {
                             Ok(defaults) => {
                                 scope.set_member_poison(name, None);
                                 scope.declare(name, defaults.clone());
+                                if let Some(namespace) = &scope.type_namespace {
+                                    declare_module_class(namespace, name, defaults.clone());
+                                }
                                 self.register_reference_class(&defaults);
                                 // The live `this`/`module` hold the class as a
                                 // declared member too, so rendering them skips it.
@@ -3522,7 +3591,7 @@ pub(super) fn stdlib_module(name: &str) -> Value {
     }
     if name == "test" {
         for (method, builtin) in [("catch", TEST_CATCH), ("catchOrNull", TEST_CATCH_OR_NULL)] {
-            map.insert(method.into(), builtin_function(builtin, &["fun"]));
+            map.insert(method_key_of(method), builtin_function(builtin, &["fun"]));
         }
     }
     Value::Object(Arc::new(map), None)

@@ -643,7 +643,7 @@ impl<'a> Parser<'a> {
         self.check_modifiers(&header, kind)?;
         self.advance(); // function
         let name = self.expect_ident()?;
-        let name = self.method_binding(name);
+        let name = method_key(&name);
         if matches!(self.peek(), TokenKind::Lt) {
             let offset = self.peek_tok().offset;
             self.parse_type_parameters()?;

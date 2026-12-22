@@ -477,7 +477,7 @@ impl Evaluator {
             {
                 return Ok(s.to_string());
             }
-            if let Some(Value::Lambda(params, ..)) = members.get("toString")
+            if let Some(Value::Lambda(params, ..)) = members.get(&*method_key_of("toString"))
                 && params.is_empty()
                 && let Some(result) = self.eval_object_method_call(value, "toString", &[], depth)?
             {
@@ -518,7 +518,10 @@ impl Evaluator {
         if name == "toString" {
             // A class's own `toString()` is called like any other method.
             if let Value::Object(members, _) = value
-                && matches!(members.get("toString"), Some(Value::Lambda(..)))
+                && matches!(
+                    members.get(&*method_key_of("toString")),
+                    Some(Value::Lambda(..))
+                )
             {
                 return None;
             }

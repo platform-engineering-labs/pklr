@@ -307,6 +307,10 @@ pub struct Evaluator {
     /// The classes `pkl:reflect` is mirroring, so a class that reaches itself
     /// through a member's type is not mirrored again.
     reflecting_classes: Vec<String>,
+    /// Set while `pkl:reflect` mirrors a module from inside the default of one
+    /// of that module's own properties, which it is already mirroring: the
+    /// defaults are left out there, since evaluating them would not end.
+    reflecting_without_defaults: bool,
     /// Whether an evaluation moved to the large stack, so what the evaluator
     /// holds may be nested too deeply to free on a small one.
     grew: bool,
@@ -343,6 +347,10 @@ struct ModuleScopeSnapshot {
     late_properties: Vec<Arc<Property>>,
     /// The property annotations the module declares or inherits.
     annotations: Option<Arc<crate::value::ModuleAnnotations>>,
+    /// The properties the module declares or inherits and gives no value,
+    /// each with the error reading it raises. A module that amends or extends
+    /// this one inherits those it gives no value either.
+    undefined: Vec<(Arc<str>, String)>,
 }
 
 #[cfg(feature = "native-io")]

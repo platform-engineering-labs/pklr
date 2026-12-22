@@ -2,18 +2,14 @@
 
 use super::*;
 
-/// The key `obj` binds its method `method` under, when that is not the
-/// method's name: a class or type alias of `obj` has the name (see
-/// `parser::METHOD_KEY_PREFIX`).
+/// The key `obj` binds a method named `method` under, if it declares one (see
+/// `parser::METHOD_KEY_PREFIX`). A built-in method has no such key.
 fn method_bound_apart(obj: &Value, method: &str) -> Option<String> {
-    if !crate::parser::METHOD_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
     let Value::Object(members, _) = obj else {
         return None;
     };
-    let key = crate::parser::method_key(method);
-    members.contains_key(key.as_str()).then_some(key)
+    let key = method_key_of(method);
+    members.contains_key(&*key).then(|| key.to_string())
 }
 
 impl Evaluator {
@@ -182,11 +178,13 @@ impl Evaluator {
                 }
                 return stdlib::get_class(&obj);
             }
-            return Err(Error::Eval(format!(
-                "unknown method '{}' on {}",
-                crate::parser::method_name(method),
-                value_type_name(&obj)
-            )));
+            if method == "getClass" {
+                return Err(Error::Eval(format!(
+                    "Expected 0 function arguments but got {}.",
+                    evaled_args.len()
+                )));
+            }
+            return Err(self.missing_method_error(&obj, obj_expr, method, scope));
         }
         // Handle null-safe method calls: obj?.method(args)
         if let Expr::NullSafeField(obj_expr, method) = func_expr {
@@ -241,11 +239,26 @@ impl Evaluator {
                 }
                 return stdlib::get_class(&obj);
             }
-            return Err(Error::Eval(format!(
-                "unknown method '{}' on {}",
-                crate::parser::method_name(method),
-                value_type_name(&obj)
-            )));
+            if method == "getClass" {
+                return Err(Error::Eval(format!(
+                    "Expected 0 function arguments but got {}.",
+                    evaled_args.len()
+                )));
+            }
+            return Err(self.missing_method_error(&obj, obj_expr, method, scope));
+        }
+
+        // A method that is in scope, which is bound under a key of its own
+        // (see `parser::METHOD_KEY_PREFIX`). It comes before a built-in
+        // function of the same name.
+        if let Expr::Ident(name) = func_expr
+            && !name.starts_with('\0')
+        {
+            let key = method_key_of(name);
+            // One that failed raises its error where it is called.
+            if scope.get(&key).is_some() || scope.poison_of(&key).is_some() {
+                return self.eval_call(&Expr::Ident(key.to_string()), args, scope, depth);
+            }
         }
 
         // Handle built-in functions: List(), Listing(), Map()
@@ -344,16 +357,28 @@ impl Evaluator {
             }
         }
 
-        // A method an inherited module binds apart from a type of its name,
-        // which the parser of this module could not know of.
+        // A name that is called names a method, and none of that name is in
+        // scope: a property or a variable that holds a function is applied
+        // with `apply`.
         if let Expr::Ident(name) = func_expr
-            && crate::parser::METHOD_KEYS.load(std::sync::atomic::Ordering::Relaxed)
             && !name.starts_with('\0')
+            && !matches!(scope.get(name), Some(Value::String(marker)) if **marker == **name)
         {
-            let key = crate::parser::method_key(name);
-            if scope.get(&key).is_some() {
-                return self.eval_call(&Expr::Ident(key), args, scope, depth);
+            // Unless it is a method of `this`: of an element under a member
+            // predicate, say (`[[toList().first < 3]]`).
+            let missing = || Error::Eval(format!("Cannot find method `{name}`."));
+            if scope.get("this").is_none() {
+                return Err(missing());
             }
+            let receiver = Expr::Field(Box::new(Expr::Ident("this".into())), name.clone());
+            return match self.eval_call(&receiver, args, scope, depth) {
+                Err(Error::Eval(message))
+                    if message.starts_with(&format!("Cannot find method `{name}` in ")) =>
+                {
+                    Err(missing())
+                }
+                result => result,
+            };
         }
 
         // Evaluate the function expression
@@ -400,23 +425,58 @@ impl Evaluator {
             return regex_value(val);
         }
 
-        // A property holding a number, boolean or null is no function.
-        if let Expr::Ident(name) = func_expr
-            && matches!(
-                func_val,
-                Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null
-            )
-        {
-            return Err(Error::Eval(format!(
+        match func_expr {
+            Expr::Ident(name) => Err(Error::Eval(format!(
                 "Cannot find method `{}`.",
                 crate::parser::method_name(name)
-            )));
+            ))),
+            _ => Err(Error::Eval("cannot call non-function".into())),
         }
-        // Plain call with no args on an object — return the object
-        if args.is_empty() {
-            return Ok(func_val);
-        }
-        Err(Error::Eval("cannot call non-function".into()))
+    }
+
+    /// Pkl's error for calling the method `method` of `obj`, the value of
+    /// `obj_expr`, which has none of that name.
+    #[cold]
+    #[inline(never)]
+    fn missing_method_error(
+        &self,
+        obj: &Value,
+        obj_expr: &Expr,
+        method: &str,
+        scope: &Scope,
+    ) -> Error {
+        let method = crate::parser::method_name(method);
+        let module_name = |identity: &str| {
+            self.module_names.get(identity).cloned().unwrap_or_else(|| {
+                let file = identity.rsplit(['/', '\\']).next().unwrap_or(identity);
+                file.strip_suffix(".pkl").unwrap_or(file).to_string()
+            })
+        };
+        let module = match obj_expr {
+            Expr::Ident(root) => scope.module_identity(root).map(String::as_str).or_else(|| {
+                // The module itself, which a body's `this` also is.
+                (matches!(root.as_str(), "module" | "this")
+                    && matches!(obj, Value::Object(_, None)))
+                .then_some(scope.type_namespace.as_deref())
+                .flatten()
+            }),
+            _ => None,
+        };
+        Error::Eval(match module {
+            Some(identity) => format!(
+                "Cannot find method `{method}` in module `{}`.",
+                module_name(identity)
+            ),
+            None => {
+                let class = match obj {
+                    Value::Object(_, Some(source)) if source.kind != ObjectKind::Mapping => {
+                        object_class_name(Some(source), Some(&self.module_names))
+                    }
+                    _ => pkl_class_name(obj),
+                };
+                format!("Cannot find method `{method}` in class `{class}`.")
+            }
+        })
     }
 
     pub(super) fn eval_object_field_call(
@@ -440,10 +500,6 @@ impl Evaluator {
             {
                 return result.map(Some);
             }
-            if evaled_args.is_empty() {
-                return Ok(Some(func_val));
-            }
-            return Err(Error::Eval("cannot call non-function".into()));
         }
         Ok(None)
     }
@@ -456,7 +512,8 @@ impl Evaluator {
         depth: usize,
     ) -> Result<Option<Value>> {
         if let Value::Object(map, _) = obj
-            && let Some(Value::Lambda(params, body, captured)) = map.get(method)
+            && let Some(Value::Lambda(params, body, captured)) =
+                map.get(&*method_key_of(crate::parser::method_name(method)))
         {
             if params.len() != evaled_args.len() {
                 return Err(Error::Eval(format!(
@@ -985,7 +1042,10 @@ impl Evaluator {
             }
             // A module or object that defines a function of that name is not a `Map`.
             (Value::Object(map, None), _)
-                if !matches!(map.get(method), Some(Value::Lambda(..))) =>
+                if !matches!(
+                    map.get(&*method_key_of(method)).or_else(|| map.get(method)),
+                    Some(Value::Lambda(..))
+                ) =>
             {
                 self.map_method(map, method, args, depth).transpose()
             }
@@ -1351,18 +1411,21 @@ fn dynamic_elements_method(
     }
 }
 
-/// `map` as the entries of a converted object: without the classes a module
-/// holds as members (they are not properties), and with any other class held
+/// `map` as the entries of a converted object: without the methods and the
+/// classes a module holds as members (they are not properties), and with any
+/// other class held
 /// as plain data, so a further conversion does not take it for a declaration.
 fn without_class_members(map: &Arc<ObjectMap>, source: Option<&ObjectSource>) -> Arc<ObjectMap> {
     let marked =
         |value: &Value| matches!(value, Value::Object(_, Some(s)) if s.declared_as.is_some());
-    if !map.values().any(marked) {
+    // A method is not an entry either.
+    let method = |key: &Arc<str>| key.starts_with(crate::parser::METHOD_KEY_PREFIX);
+    if !map.values().any(marked) && !map.keys().any(method) {
         return map.clone();
     }
     Arc::new(
         map.iter()
-            .filter(|(key, value)| !value.is_class_member(key, source))
+            .filter(|(key, value)| !method(key) && !value.is_class_member(key, source))
             .map(|(key, value)| (key.clone(), value.clone().into_entry_value()))
             .collect(),
     )
@@ -1428,6 +1491,7 @@ impl Evaluator {
 #[cold]
 #[inline(never)]
 fn class_method_error(method: &str) -> Error {
+    let method = crate::parser::method_name(method);
     Error::Eval(format!("Cannot find method `{method}` in class `Class`."))
 }
 

@@ -741,7 +741,7 @@ impl Evaluator {
                 }
                 members.push(MemberData {
                     is_method: true,
-                    name: method.name.to_string(),
+                    name: crate::parser::method_name(&method.name).to_string(),
                     location,
                     doc: method.doc.as_deref().map(str::to_string),
                     annotations: self.eval_annotations(&method.annotations, &class_scope, depth)?,
@@ -874,7 +874,13 @@ impl Evaluator {
                 _ => {}
             }
         }
+        // A property whose default mirrors the module is reached again while
+        // the module is mirrored.
+        let nested = self.reflecting_classes.iter().any(|key| key == identity);
+        let without_defaults = std::mem::replace(&mut self.reflecting_without_defaults, nested);
+        self.reflecting_classes.push(identity.to_string());
         let mut members = Vec::new();
+        let mut failed = None;
         for entry in parsed.body.iter() {
             let Entry::Property(prop) = entry else {
                 continue;
@@ -882,7 +888,18 @@ impl Evaluator {
             if prop.modifiers.contains(&Modifier::Local) {
                 continue;
             }
-            members.push(self.member_data(prop, None, &[], scope, depth)?);
+            match self.member_data(prop, None, &[], scope, depth) {
+                Ok(member) => members.push(member),
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
+        self.reflecting_classes.pop();
+        self.reflecting_without_defaults = without_defaults;
+        if let Some(error) = failed {
+            return Err(error);
         }
         let data = ClassData {
             name,
@@ -1035,7 +1052,7 @@ impl Evaluator {
             .find(|signature| prop.is_method && signature.name == prop.name);
         let (ty, parameter_types) = self.signature_types(prop, signature, scope, depth)?;
         let default = match &prop.value {
-            Some(_) if !prop.is_method => self
+            Some(_) if !prop.is_method && !self.reflecting_without_defaults => self
                 .eval_property(prop, scope, depth + 1)
                 .ok()
                 .flatten()
@@ -1044,7 +1061,7 @@ impl Evaluator {
         };
         Ok(MemberData {
             is_method: prop.is_method,
-            name: prop.name.to_string(),
+            name: crate::parser::method_name(&prop.name).to_string(),
             location,
             doc: prop.doc.as_deref().map(str::to_string),
             annotations: self.eval_annotations(&prop.annotations, scope, depth)?,
