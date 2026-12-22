@@ -534,18 +534,23 @@ pub(super) fn inferred_new_type(
     // chain cannot overflow the stack and a cyclic one is an error.
     let mut ty = ty;
     let mut seen = HashSet::default();
+    // The alias of an imported module the type was found through, if it was.
+    let mut import = None;
     loop {
         match ty {
             TypeExpr::Nullable(inner) => ty = inner,
             TypeExpr::Named(name) => {
                 let name = name.trim_start_matches('*');
-                let Some(alias) = scope.get_type_alias(name) else {
+                let Some(alias) = alias_of(scope, name) else {
                     break;
                 };
                 if !seen.insert(name) {
                     return Err(Error::Eval(
                         "Type alias definitions must not be cyclic.".into(),
                     ));
+                }
+                if scope.get_type_alias(name).is_none() {
+                    import = name.split_once('.').map(|_| name);
                 }
                 ty = alias;
             }
@@ -556,6 +561,14 @@ pub(super) fn inferred_new_type(
         TypeExpr::Nullable(inner) => inferred_new_type(inner, scope, depth + 1),
         TypeExpr::Named(name) => {
             let name = name.trim_start_matches('*');
+            // A class named through an import's alias is constructed by the
+            // alias, which the import binds to the class. The class's own
+            // name is bound only if the importer reads that too.
+            if let Some(alias) = import
+                && !name.contains(['<', '?'])
+            {
+                return Ok((alias.to_string(), Vec::new()));
+            }
             // Default union alternatives are stored as Named("*Type<...>").
             if name.contains('<') || name.ends_with('?') {
                 let ty = crate::parser::parse_type_name(name)?;
@@ -602,7 +615,7 @@ pub(super) fn inferred_new_type(
 /// The type alias `name` stands for in `scope`, including one an importer
 /// bound for the module it imports as `m` (`m.A`, kept under `m#A` so only the
 /// default-value helpers, which need no more than its shape, see it).
-fn alias_of<'a>(scope: &'a Scope, name: &str) -> Option<&'a crate::parser::TypeExpr> {
+pub(super) fn alias_of<'a>(scope: &'a Scope, name: &str) -> Option<&'a crate::parser::TypeExpr> {
     scope.get_type_alias(name).or_else(|| {
         let (root, member) = name.split_once('.')?;
         scope.get_type_alias(&format!("{root}#{member}"))
@@ -2597,7 +2610,7 @@ pub(super) fn resolve_collection_type(
         }
         TypeExpr::Nullable(inner) => resolve_collection_type(inner, scope, depth + 1),
         TypeExpr::Named(name) => {
-            let alias = scope.get_type_alias(name.trim_start_matches('*'))?;
+            let alias = alias_of(scope, name.trim_start_matches('*'))?;
             resolve_collection_type(alias, scope, depth + 1)
         }
         TypeExpr::Constrained(base, _, BaseForm::Text) if base.contains('<') => {

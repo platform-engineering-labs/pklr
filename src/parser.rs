@@ -41,14 +41,18 @@ pub fn parse_named(tokens: &[Token], source: &str, name: &str) -> Result<Module>
     p.parse_module()
 }
 
-/// Parse a module together with the declarations `pkl:reflect` describes,
-/// which the public `Module` does not carry.
+/// Parse a module for the evaluator: together with the declarations
+/// `pkl:reflect` describes, which the public `Module` does not carry, and with
+/// each method named by the key the evaluator binds it under (see
+/// [`METHOD_KEY_PREFIX`]). What [`parse`] and [`parse_named`] return names a
+/// method as it is written.
 pub(crate) fn parse_named_declarations(
     tokens: &[Token],
     source: &str,
     name: &str,
 ) -> Result<(Module, std::sync::Arc<Vec<Declaration>>)> {
     let mut p = Parser::new(tokens, source, name);
+    p.key_methods = true;
     let module = p.parse_module()?;
     Ok((module, std::mem::take(&mut p.declarations).into()))
 }
@@ -80,6 +84,25 @@ fn nesting_limit() -> usize {
     } else {
         MAX_NESTING_DEPTH
     }
+}
+
+/// The prefix of the name a method is bound under. Pkl keeps methods apart
+/// from properties and types: a module may declare `function Version(...)`
+/// beside `class Version`, as `pkl:semver` does, or `function size()` beside
+/// `size`. The evaluator keeps one map of names for each scope and each
+/// object, so a method is bound in it under its name with this prefix, which
+/// no Pkl identifier can have. Only a module parsed for the evaluator names
+/// its methods so (see [`parse_named_declarations`]).
+pub(crate) const METHOD_KEY_PREFIX: &str = "\0method:";
+
+/// The name the method `name` is bound under (see [`METHOD_KEY_PREFIX`]).
+pub(crate) fn method_key(name: &str) -> String {
+    format!("{METHOD_KEY_PREFIX}{name}")
+}
+
+/// The name of a method as written, given the name it is bound under.
+pub(crate) fn method_name(key: &str) -> &str {
+    key.strip_prefix(METHOD_KEY_PREFIX).unwrap_or(key)
 }
 
 /// Whether any module parsed so far calls `getClass()` on its enclosing object
@@ -204,6 +227,8 @@ struct Parser<'a> {
     alias_definition_uses: std::collections::HashMap<String, std::collections::HashSet<String>>,
     /// Expressions and type constraints currently nested around the cursor.
     depth: usize,
+    /// The methods of this module that share their name with a class or type
+    /// alias of it, which are bound under a [`method_key`].
     /// The classes and type aliases declared so far, for `pkl:reflect`.
     declarations: Vec<Declaration>,
     /// How many class or object bodies enclose what is being parsed.
@@ -212,4 +237,7 @@ struct Parser<'a> {
     bodyless_methods: Vec<BodylessMethod>,
     /// The signatures of the methods in the class (or module) being parsed.
     method_signatures: Vec<MethodSignature>,
+    /// Whether a method is named by the key the evaluator binds it under,
+    /// not as it is written (see [`METHOD_KEY_PREFIX`]).
+    key_methods: bool,
 }

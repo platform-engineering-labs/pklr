@@ -1462,6 +1462,10 @@ pub(super) fn with_constraint_receiver(constraint: &Expr, scope: &Scope) -> Opti
                     Expr::Ident(name) if CONSTRAINT_BUILTIN_CALLS.contains(&name.as_str()) => {
                         callee.clone()
                     }
+                    // A method in scope is called, not one of the receiver.
+                    Expr::Ident(name) if scope.get(&method_key_of(name)).is_some() => {
+                        callee.clone()
+                    }
                     Expr::Ident(name) if unbound(name, scope, bound) => {
                         changed.set(true);
                         Box::new(receiver(name))
@@ -1616,6 +1620,30 @@ pub(super) fn type_constraint_has_explicit_throw(
         }
     }
 
+    /// The method that a call of `callee` is of, where that is known without
+    /// evaluating anything.
+    fn static_method<'a>(
+        callee: &Expr,
+        scope: &'a Scope,
+        captured: Option<&'a ScopeMap>,
+    ) -> Option<&'a Value> {
+        match callee {
+            Expr::Ident(name) => {
+                let key = method_key_of(name);
+                captured
+                    .and_then(|bindings| bindings.get(&*key))
+                    .or_else(|| scope.get(&key))
+            }
+            Expr::Field(receiver, method) | Expr::NullSafeField(receiver, method) => {
+                let Value::Object(members, _) = static_value(receiver, scope, captured)? else {
+                    return None;
+                };
+                members.get(&*method_key_of(method))
+            }
+            _ => None,
+        }
+    }
+
     fn expr_has_throw(
         expr: &Expr,
         scope: &Scope,
@@ -1662,6 +1690,8 @@ pub(super) fn type_constraint_has_explicit_throw(
             }
             Expr::Call(callee, args) => {
                 expr_has_throw(callee, scope, captured, seen)
+                    || static_method(callee, scope, captured)
+                        .is_some_and(|value| lambda_has_throw(value, scope, seen))
                     || args
                         .iter()
                         .any(|arg| expr_has_throw(arg, scope, captured, seen))
@@ -1916,11 +1946,11 @@ fn violating_value_display(value: &Value, text: &str) -> String {
         .unwrap_or("Dynamic");
     let mut members = Vec::new();
     for (key, member) in map.iter() {
-        if key.starts_with('\0') {
-            return shown;
-        }
         if matches!(member, Value::Lambda(..)) {
             continue;
+        }
+        if key.starts_with('\0') {
+            return shown;
         }
         let read = text
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))

@@ -178,7 +178,10 @@ isUserClass = module.getClass() == new P {}.getClass()
 #[test]
 fn get_class_takes_no_arguments() {
     let error = eval_fails("a = 1.getClass(1)");
-    assert!(error.contains("unknown method 'getClass'"), "{error}");
+    assert!(
+        error.contains("Expected 0 function arguments but got 1."),
+        "{error}"
+    );
 }
 
 #[test]

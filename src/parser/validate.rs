@@ -202,7 +202,7 @@ fn collect_members<'m>(entries: &'m [Entry], members: &mut Members<'m>) {
                 } else {
                     &mut members.props
                 };
-                map.insert(&*prop.name, flags);
+                map.insert(super::method_name(&prop.name), flags);
             }
             Entry::ForGenerator(generator) => collect_members(&generator.body, members),
             Entry::WhenGenerator(generator) => {
@@ -352,6 +352,7 @@ fn violation(message: impl Into<String>) -> Option<ConstViolation> {
 
 fn property_message(name: &str, method: bool) -> String {
     if method {
+        let name = super::method_name(name);
         format!("Cannot call method `{name}` from here because it is not `const`.")
     } else {
         format!("Cannot reference property `{name}` from here because it is not `const`.")
@@ -624,7 +625,7 @@ impl<'m> Walker<'m> {
         if is_const {
             self.boundary = Some(owner);
         }
-        self.members.push(&prop.name);
+        self.members.push(super::method_name(&prop.name));
         let result = (|| {
             for annotation in &prop.annotations {
                 bail!(self.annotation(annotation, owner));
@@ -650,7 +651,8 @@ impl<'m> Walker<'m> {
                 let found = self.member_value(prop, owner);
                 self.boundary = inner;
                 if let Some(found) = found {
-                    self.pending.push((&prop.name, kind, found));
+                    self.pending
+                        .push((super::method_name(&prop.name), kind, found));
                 }
                 return None;
             }
@@ -1071,7 +1073,7 @@ fn collect_calls_in_entries<'m>(entries: &'m [Entry], called: &mut HashSet<(&'m 
         match entry {
             Entry::Property(prop) => {
                 if prop.is_method {
-                    called.insert((&prop.name, METHOD));
+                    called.insert((super::method_name(&prop.name), METHOD));
                 }
                 if let Some(ty) = &prop.type_ann {
                     collect_calls_in_type(ty, called);

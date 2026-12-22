@@ -224,10 +224,58 @@ pub(super) fn name_of(name: &str) -> Name {
     })
 }
 
+thread_local! {
+    /// The key each method name is bound under, by the name.
+    static METHOD_KEYS: RefCell<rustc_hash::FxHashMap<Name, Name>> = RefCell::default();
+}
+
+/// The key a method named `name` is bound under (see
+/// `parser::METHOD_KEY_PREFIX`), shared so that a call does not allocate one.
+pub(super) fn method_key_of(name: &str) -> Name {
+    METHOD_KEYS.with(|keys| {
+        let mut keys = keys.borrow_mut();
+        if let Some(key) = keys.get(name) {
+            return Name::clone(key);
+        }
+        let key = Name::from(crate::parser::method_key(name));
+        keys.insert(Name::from(name), Name::clone(&key));
+        key
+    })
+}
+
+thread_local! {
+    /// The classes each module has declared so far, by the module's type
+    /// namespace: what a function or a method of the module sees of them
+    /// whenever it is called.
+    static MODULE_CLASSES: RefCell<rustc_hash::FxHashMap<String, Arc<Scope>>> =
+        RefCell::default();
+}
+
+/// Record that the module with the type namespace `namespace` declares the
+/// class `class` under `name`.
+///
+/// A function captures the bindings that exist when it is evaluated. A class
+/// that is declared after it, because a method of the class calls the
+/// function, is not among them, and is found here.
+pub(super) fn declare_module_class(namespace: &str, name: &str, class: Value) {
+    MODULE_CLASSES.with(|modules| {
+        let mut modules = modules.borrow_mut();
+        let classes = modules.entry(namespace.to_string()).or_default();
+        Arc::make_mut(classes).set(name, class);
+    });
+}
+
+/// The classes the module with the type namespace `namespace` has declared.
+fn module_classes(namespace: &str) -> Option<Arc<Scope>> {
+    MODULE_CLASSES.with(|modules| modules.borrow().get(namespace).cloned())
+}
+
 /// Forget the names `name_of` has shared, so a long-lived thread does not
 /// keep every name it has ever seen. Names still bound stay valid.
 pub(super) fn clear_names() {
     NAMES.with(|names| names.borrow_mut().clear());
+    METHOD_KEYS.with(|keys| keys.borrow_mut().clear());
+    MODULE_CLASSES.with(|modules| modules.borrow_mut().clear());
 }
 
 impl Default for Scope {
@@ -274,6 +322,11 @@ impl Scope {
                     }
                 }
             }
+        }
+        // The classes of the module the function was written in, under
+        // everything it captured.
+        if let Some(namespace) = &scope.type_namespace {
+            scope.parent = module_classes(namespace);
         }
         let mut call = scope.child();
         if let Some(this) = refreshed_listing_this(captured) {

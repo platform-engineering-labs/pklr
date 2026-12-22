@@ -27,6 +27,7 @@ impl<'a> Parser<'a> {
             in_alias_definition: None,
             alias_definition_uses: std::collections::HashMap::new(),
             depth: 0,
+            key_methods: false,
         };
         p.skip_semicolons();
         p
