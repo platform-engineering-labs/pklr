@@ -1,9 +1,19 @@
 # TODO
 
-Notes for the `separate-type-namespace` branch of this fork. Upstream issue:
-jdx/pklr#575.
+Notes on what this fork changes, and on what it has of upstream. The change
+that began it was asked for upstream as jdx/pklr issue 575.
 
-## What the branch does
+## What is taken from upstream
+
+The fork began at upstream `main` 641e388. Upstream's changes are taken one at
+a time, when we want them, since what the fork changes does not merge with
+everything upstream does.
+
+| Upstream commit | What | Taken |
+|---|---|---|
+| b9e36e7 | `eval_with_resource_reads`: the files an evaluation reads as resources | 2026-12-22, unchanged |
+
+## What the fork changes
 
 **Methods have a namespace of their own,** as in Pkl: a method may have the
 name of a property, a class or a type alias of the same module or class.
